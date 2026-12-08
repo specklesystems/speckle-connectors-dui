@@ -65,6 +65,24 @@ describe('runApplySequence', () => {
     expect(calls).toEqual(['apply'])
   })
 
+  it('keeps the reason when the permission refusal is not the project role', async () => {
+    const { calls, run } = sequence({
+      resolveIssue: () =>
+        Promise.reject(
+          new Error(
+            'You do not have enough permissions in the workspace to perform this action'
+          )
+        )
+    })
+    expect(await run()).toEqual({
+      kind: 'issueNotResolved',
+      summary: clean,
+      reason:
+        'You do not have enough permissions in the workspace to perform this action'
+    })
+    expect(calls).toEqual(['apply'])
+  })
+
   it('still counts as applied when only deleting the record fails', async () => {
     const { calls, run } = sequence({
       deleteRecord: () => Promise.reject(new Error('Record is locked.'))
