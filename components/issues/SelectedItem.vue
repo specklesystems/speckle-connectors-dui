@@ -132,6 +132,7 @@ import { ToastNotificationType } from '@speckle/ui-components'
 import { ResourceMetaType, IssueStatus } from '~/lib/common/generated/gql/graphql'
 import { issueResourceMetaSearchQuery } from '~/lib/issues/graphql/queries'
 import { useApplyChangeRequests } from '~/lib/issues/composables/useApplyChangeRequests'
+import type { ApplyOutcome } from '~/lib/issues/apply'
 import { useHostAppStore } from '~/store/hostApp'
 import type {
   IssuesItemFragment,
@@ -197,27 +198,56 @@ watch(
   { immediate: true }
 )
 
+const applyNotification = (outcome: ApplyOutcome) => {
+  switch (outcome.kind) {
+    case 'nothingToApply':
+      return {
+        type: ToastNotificationType.Info,
+        title: 'No pending changes',
+        description: 'This issue has no changes left to apply.'
+      }
+    case 'partlyApplied':
+      return {
+        type: ToastNotificationType.Warning,
+        title: 'Change requests partly applied',
+        description: `${outcome.summary.applied} applied, ${outcome.summary.failed} failed. The request stays open so it can be applied again.`
+      }
+    case 'issueNotResolved':
+      return {
+        type: ToastNotificationType.Warning,
+        title: 'Changes applied, issue still open',
+        description: `The values were applied to the model, but the issue could not be closed: ${outcome.reason}. Apply again to close it.`
+      }
+    case 'resolveNotAllowed':
+      return {
+        type: ToastNotificationType.Warning,
+        title: 'Changes applied, issue still open',
+        description:
+          'The values were applied to the model, but only a project owner can close this issue.'
+      }
+    case 'recordNotDeleted':
+      return {
+        type: ToastNotificationType.Warning,
+        title: 'Change requests applied',
+        description: `The model has been updated and the issue resolved, but the change request could not be cleaned up: ${outcome.reason}`
+      }
+    case 'applied':
+      return {
+        type: ToastNotificationType.Success,
+        title: 'Change requests applied',
+        description: 'The model has been updated and the issue resolved.'
+      }
+  }
+}
+
 const confirmApply = async () => {
   if (isApplying.value) return
 
   isApplying.value = true
   try {
-    const summary = await applyChangeRequests(props.issue, props.modelCard)
+    const outcome = await applyChangeRequests(props.issue, props.modelCard)
     openConfirmDialog.value = false
-    if (!summary) return
-    if (summary.failed > 0) {
-      hostAppStore.setNotification({
-        type: ToastNotificationType.Warning,
-        title: 'Change requests partly applied',
-        description: `${summary.applied} applied, ${summary.failed} failed. The request stays open so it can be applied again.`
-      })
-      return
-    }
-    hostAppStore.setNotification({
-      type: ToastNotificationType.Success,
-      title: 'Change requests applied',
-      description: 'The model has been updated and the issue resolved.'
-    })
+    hostAppStore.setNotification(applyNotification(outcome))
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error'
     console.error('Failed to apply change requests:', error)
