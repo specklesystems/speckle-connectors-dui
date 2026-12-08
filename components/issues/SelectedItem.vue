@@ -87,7 +87,7 @@
 
     <!--
       Apply change requests confirmation.
-      This is a destructive action (deletes the record, resolves the issue,
+      This is a destructive action (resolves the issue, deletes the record,
       and is not transactional with the model write) so we gate it behind an
       explicit YES/NO before touching anything.
     -->
