@@ -16,7 +16,7 @@ const reasonOf = (error: unknown) =>
 // the role check. Matched on the message because a missing token scope is FORBIDDEN too, and that
 // one clears once the server grants the scope, so applying again is still the right advice there.
 const isRoleRefusal = (error: unknown) =>
-  /not have enough permissions/i.test(
+  /not have enough permissions in the project/i.test(
     error instanceof Error ? error.message : String(error)
   )
 
