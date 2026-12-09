@@ -1,5 +1,4 @@
 import { provideApolloClient, useMutation } from '@vue/apollo-composable'
-import { ToastNotificationType } from '@speckle/ui-components'
 import { ResourceMetaType, IssueStatus } from '~/lib/common/generated/gql/graphql'
 import { issueResourceMetaSearchQuery } from '~/lib/issues/graphql/queries'
 import {
@@ -7,10 +6,10 @@ import {
   updateIssueMutation
 } from '~/lib/issues/graphql/mutations'
 import { useAccountStore } from '~/store/accounts'
-import { useHostAppStore } from '~/store/hostApp'
+import { runApplySequence } from '~/lib/issues/apply'
+import type { ApplyOutcome } from '~/lib/issues/apply'
 import type { IModelCard } from '~/lib/models/card'
 import type { SenderModelCard } from '~/lib/models/card/send'
-import type { ParameterUpdateSummary } from '~/lib/bindings/definitions/IParametersBinding'
 import type {
   IssuesItemFragment,
   IssueResourceMetaSearchQuery
@@ -23,17 +22,12 @@ const OBJECT_DELTAS_META_TYPE = 'objectDeltas'
  *
  * Sequence on user confirm:
  *   1. Apply the parameter changes via $parametersBinding.update (host app).
- *   2. Delete the objectDelta resourceMeta record.
- *   3. Move the linked issue to Resolved.
- *
- * No partial-failure tracking is performed for (1): if some parameter writes
- * fail inside the connector, they are not recoverable. The user accepts this
- * via the confirmation dialog upstream of this composable.
+ *   2. Move the linked issue to Resolved.
+ *   3. Delete the objectDelta resourceMeta record.
  */
 export const useApplyChangeRequests = () => {
   const app = useNuxtApp()
   const accountStore = useAccountStore()
-  const hostAppStore = useHostAppStore()
 
   /**
    * Resolve the resourceMetaId, issueId and the changes payload for a given
@@ -123,48 +117,22 @@ export const useApplyChangeRequests = () => {
   }
 
   /**
-   * Run the full apply workflow. Resolves to the connector's summary, or
-   * null when there was nothing to apply. When the connector reports
-   * failures the record and the issue are left as they are, so the request
-   * can be retried; only a clean apply deletes the record and resolves it.
+   * Run the full apply workflow. See runApplySequence for the order and what
+   * each outcome leaves behind.
    */
   const applyChangeRequests = async (
     issue: IssuesItemFragment,
     modelCard: IModelCard
-  ): Promise<ParameterUpdateSummary | null> => {
+  ): Promise<ApplyOutcome> => {
     const record = await fetchObjectDeltaRecord(issue, modelCard)
-    if (!record) {
-      hostAppStore.setNotification({
-        type: ToastNotificationType.Warning,
-        title: 'Nothing to apply',
-        description: 'No pending change requests were found for this issue.'
-      })
-      return null
-    }
-
-    // Step Uno: Push the changes into the host app
+    if (!record) return { kind: 'nothingToApply' }
     if (!app.$parametersBinding) {
       // No connector-side binding present (e.g. running headless / dev).
       // This is a hard error: we shouldn't have rendered the action.
       throw new Error('Parameters binding is not available in this host app')
     }
 
-    const payloadString =
-      typeof record.payload === 'string'
-        ? record.payload
-        : JSON.stringify(record.payload)
-
-    // Connectors that predate the summary resolve with nothing: treat as applied.
-    const summary = (await app.$parametersBinding.update(payloadString)) ?? {
-      applied: 0,
-      failed: 0,
-      errors: []
-    }
-    if (summary.failed > 0) return summary
-
-    // Step 2 and 3: Delete the record and resolve the issue
     const client = accountStore.getAccountClient(modelCard.accountId)
-
     const { mutate: deleteRecord } = provideApolloClient(client)(() =>
       useMutation(deleteResourceMetaMutation)
     )
@@ -172,30 +140,42 @@ export const useApplyChangeRequests = () => {
       useMutation(updateIssueMutation)
     )
 
-    const deleteRes = await deleteRecord({
-      input: {
-        workspaceId: modelCard.workspaceId!,
-        projectId: modelCard.projectId,
-        resourceMetaId: record.resourceMetaId
+    return await runApplySequence({
+      apply: async () => {
+        const payloadString =
+          typeof record.payload === 'string'
+            ? record.payload
+            : JSON.stringify(record.payload)
+        // Connectors that predate the summary resolve with nothing: treat as applied.
+        return (
+          (await app.$parametersBinding.update(payloadString)) ?? {
+            applied: 0,
+            failed: 0,
+            errors: []
+          }
+        )
+      },
+      resolveIssue: async () => {
+        const res = await resolveIssue({
+          input: {
+            projectId: modelCard.projectId,
+            issueId: record.issueId,
+            status: IssueStatus.Resolved
+          }
+        })
+        if (res?.errors?.length) throw new Error(res.errors[0].message)
+      },
+      deleteRecord: async () => {
+        const res = await deleteRecord({
+          input: {
+            workspaceId: modelCard.workspaceId!,
+            projectId: modelCard.projectId,
+            resourceMetaId: record.resourceMetaId
+          }
+        })
+        if (res?.errors?.length) throw new Error(res.errors[0].message)
       }
     })
-    if (deleteRes?.errors?.length) {
-      throw new Error(
-        `Failed to delete change request record: ${deleteRes.errors[0].message}`
-      )
-    }
-
-    const updateRes = await resolveIssue({
-      input: {
-        projectId: modelCard.projectId,
-        issueId: record.issueId,
-        status: IssueStatus.Resolved
-      }
-    })
-    if (updateRes?.errors?.length) {
-      throw new Error(`Failed to resolve issue: ${updateRes.errors[0].message}`)
-    }
-    return summary
   }
 
   return {
